@@ -3,26 +3,28 @@ import { api, ApiError } from '../../api/client'
 import type { AIReviewContext, AIReviewLinks, AIReviewStage, AIReviewStreamEvent } from '../../api/client'
 import MarkdownLite from '../../shared/components/MarkdownLite'
 import './reviewAssistant.css'
-import { formatReviewRecommendation } from '../../shared/labels'
 import {
-  COMMENT_SECTIONS, insertionText, parseAnalysis,
-  type AssistantRecommendation, type AssistantSection, type CriterionKey,
+  insertionText, parseAnalysis, tabOf,
+  type AssistantRecommendation, type AssistantSection, type AssistantTab, type CriterionKey,
 } from './reviewAssistant'
 
 type Status = 'idle' | 'running' | 'done' | 'stopped' | 'error'
 
 type StoredReview = { id: number; status: string; review_text: string | null; created_at: string; completed_at: string | null }
 
-const STAGES: { key: AIReviewStage; label: string }[] = [
-  { key: 'extract', label: 'Материалы' },
-  { key: 'links', label: 'Ссылки и DOI' },
-  { key: 'analysis', label: 'Чтение рукописи' },
-  { key: 'writing', label: 'Анализ' },
+const STAGES: AIReviewStage[] = ['extract', 'links', 'analysis', 'writing']
+
+const VERDICTS: { value: AssistantRecommendation; label: string; hint: string }[] = [
+  { value: 'accept', label: 'Принять', hint: 'Можно публиковать' },
+  { value: 'major_revision', label: 'Доработать', hint: 'Нужны исправления' },
+  { value: 'reject', label: 'Отклонить', hint: 'Не публиковать' },
 ]
 
 const LINK_STATUS: Record<string, string> = {
   not_found: 'не найден', broken: 'ошибка', unreachable: 'не отвечает',
 }
+
+const WIDE_QUERY = '(min-width: 1280px)'
 
 type Props = {
   articleId: number
@@ -44,13 +46,27 @@ const formatElapsed = (ms: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-function ScoreMeter({ score }: { score: number | null }) {
-  if (score === null) return <span className="ra-score ra-score--none" title="Недостаточно данных для оценки">нет оценки</span>
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches)
+  useEffect(() => {
+    const media = window.matchMedia(query)
+    const update = () => setMatches(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [query])
+  return matches
+}
+
+function ScoreMeter({ score, compact }: { score: number | null; compact?: boolean }) {
+  if (score === null) return <span className="ra-score ra-score--none" title="Недостаточно данных для оценки">—</span>
   return (
     <span className={`ra-score ra-score--${score <= 2 ? 'low' : score === 3 ? 'mid' : 'high'}`} aria-label={`Оценка ${score} из 5`}>
-      <span className="ra-score__bar" aria-hidden="true">
-        {[1, 2, 3, 4, 5].map((n) => <i key={n} className={n <= score ? 'is-on' : ''} />)}
-      </span>
+      {!compact && (
+        <span className="ra-score__bar" aria-hidden="true">
+          {[1, 2, 3, 4, 5].map((n) => <i key={n} className={n <= score ? 'is-on' : ''} />)}
+        </span>
+      )}
       {score}/5
     </span>
   )
@@ -59,6 +75,13 @@ function ScoreMeter({ score }: { score: number | null }) {
 export default function ReviewAssistantPanel({
   articleId, lang, currentRecommendation, onInsert, onInsertAllCriteria, onPickRecommendation,
 }: Props) {
+  const wide = useMediaQuery(WIDE_QUERY)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [tab, setTab] = useState<AssistantTab>('summary')
+  const [tabPinned, setTabPinned] = useState(false)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+
   const [status, setStatus] = useState<Status>('idle')
   const [stage, setStage] = useState<AIReviewStage | null>(null)
   const [stageLabel, setStageLabel] = useState('')
@@ -78,11 +101,18 @@ export default function ReviewAssistantPanel({
   const frameRef = useRef<number | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
+  const running = status === 'running'
   const finished = status === 'done' || status === 'stopped' || status === 'error' || (status === 'idle' && !!text)
   const { preamble, sections } = useMemo(() => parseAnalysis(text, finished), [text, finished])
-  const criteria = sections.filter((s) => s.isCriterion && s.complete)
-  const recommendation = sections.find((s) => s.key === 'recommendation')?.recommendation ?? null
-  const writingKey = status === 'running' ? sections[sections.length - 1]?.key : null
+  const byTab = (t: AssistantTab) => sections.filter((s) => tabOf(s.key) === t)
+  const criteria = byTab('criteria')
+  const readyCriteria = criteria.filter((s) => s.complete)
+  const verdictSection = sections.find((s) => s.key === 'recommendation')
+  const verdict = verdictSection?.recommendation ?? null
+  const writingKey = running ? sections[sections.length - 1]?.key : null
+  const scored = readyCriteria.filter((s) => s.score !== null)
+  const average = scored.length ? scored.reduce((sum, s) => sum + (s.score ?? 0), 0) / scored.length : null
+  const visible = wide ? !collapsed : drawerOpen
 
   // Restore the latest finished analysis of this article.
   useEffect(() => {
@@ -101,17 +131,30 @@ export default function ReviewAssistantPanel({
   useEffect(() => () => abortRef.current?.abort(), [])
 
   useEffect(() => {
-    if (status !== 'running') return
+    if (!running) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [status])
+  }, [running])
 
-  // Keep the newest text in view while the user has not scrolled away.
+  // While streaming, show the tab being written and open the criterion being written.
+  useEffect(() => {
+    if (!writingKey) return
+    if (!tabPinned) setTab(tabOf(writingKey))
+    if (tabOf(writingKey) === 'criteria') setExpanded(new Set([writingKey]))
+  }, [writingKey, tabPinned])
+
   useEffect(() => {
     const el = bodyRef.current
-    if (!el || !follow || status !== 'running') return
+    if (!el || !follow || !running) return
     if (el.scrollHeight > el.clientHeight + 4) el.scrollTop = el.scrollHeight
-  }, [text, follow, status])
+  }, [text, follow, running, tab])
+
+  useEffect(() => {
+    if (wide || !drawerOpen) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setDrawerOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [wide, drawerOpen])
 
   const flush = useCallback(() => {
     frameRef.current = null
@@ -139,6 +182,8 @@ export default function ReviewAssistantPanel({
       case 'completed':
         flush()
         setStatus('done')
+        setTab('summary')
+        setExpanded(new Set())
         break
       case 'error':
         flush()
@@ -162,6 +207,9 @@ export default function ReviewAssistantPanel({
     setStage(null)
     setRestoredAt(null)
     setFollow(true)
+    setTab('summary')
+    setTabPinned(false)
+    setExpanded(new Set())
     setStatus('running')
     setStartedAt(Date.now())
     setNow(Date.now())
@@ -185,6 +233,11 @@ export default function ReviewAssistantPanel({
     setStatus('stopped')
   }
 
+  const flashLabel = (id: string) => {
+    setInserted(id)
+    window.setTimeout(() => setInserted((current) => (current === id ? null : current)), 1800)
+  }
+
   const copyAll = async () => {
     try {
       await navigator.clipboard.writeText(text)
@@ -195,82 +248,124 @@ export default function ReviewAssistantPanel({
 
   const insert = (section: AssistantSection, target: CriterionKey | 'comments') => {
     onInsert(target, insertionText(section))
-    setInserted(`${section.key}:${target}`)
-    window.setTimeout(() => setInserted((current) => (current === `${section.key}:${target}` ? null : current)), 1800)
+    flashLabel(`${section.key}:${target}`)
   }
 
   const insertAll = () => {
     const values: Partial<Record<CriterionKey, string>> = {}
-    criteria.forEach((section) => { values[section.key as CriterionKey] = insertionText(section) })
+    readyCriteria.forEach((section) => { values[section.key as CriterionKey] = insertionText(section) })
     onInsertAllCriteria(values)
-    setInserted('all')
-    window.setTimeout(() => setInserted(null), 1800)
+    flashLabel('all')
   }
 
-  const jumpTo = (key: string) => {
-    const el = document.getElementById(`ra-section-${key}`)
-    if (!el) return
-    setFollow(false)
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const chooseTab = (next: AssistantTab) => {
+    setTab(next)
+    if (running) setTabPinned(next !== tabOf(writingKey || ''))
+    if (bodyRef.current) bodyRef.current.scrollTop = 0
   }
+
+  const toggle = (key: string) => setExpanded((current) => {
+    const next = new Set(current)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
 
   const onScroll = () => {
     const el = bodyRef.current
-    if (!el || status !== 'running') return
+    if (!el || !running) return
     setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 80)
   }
 
-  const running = status === 'running'
-  const hasResult = !!text
   const elapsed = startedAt ? formatElapsed(now - startedAt) : null
-  const currentStage = stage ? STAGES.findIndex((s) => s.key === stage) : -1
+  const progress = stage ? (STAGES.indexOf(stage) + 1) / STAGES.length : 0
   const linkProblems = links?.problems ?? []
   const linksOk = (links?.counts.ok ?? 0) + (links?.counts.redirect ?? 0)
+  const hasResult = !!text
+  const verdictLabel = VERDICTS.find((v) => v.value === verdict)?.label
 
-  return (
-    <aside className={`ra${running ? ' ra--running' : ''}`} aria-labelledby="ra-title" aria-busy={running}>
-      <header className="ra__head">
-        <div className="ra__heading">
-          <h2 id="ra-title">Помощник рецензента</h2>
-          <p>
-            Читает текст, таблицы, рисунки, графики и список литературы, проверяет DOI и ссылки.
-            Черновик анализа нужно проверить, решение остаётся за вами.
-          </p>
-        </div>
-        <div className="ra__head-actions">
-          {running ? (
-            <button className="button button--ghost ra__stop" type="button" onClick={stop}>Остановить</button>
-          ) : (
-            <button className="button button--primary" type="button" onClick={start}>
-              {hasResult ? 'Проанализировать заново' : 'Проанализировать рукопись'}
+  const renderPlain = (section: AssistantSection, commentable: boolean) => (
+    <section key={section.key} className={`ra-block${writingKey === section.key ? ' is-writing' : ''}`}>
+      <div className="ra-block__head">
+        <h3>{section.title}</h3>
+        {commentable && section.complete && (
+          <button className="ra-link-btn" type="button" onClick={() => insert(section, 'comments')}>
+            {inserted === `${section.key}:comments` ? 'Добавлено' : 'В комментарии'}
+          </button>
+        )}
+      </div>
+      <MarkdownLite text={section.body} />
+      {writingKey === section.key && <span className="ra-caret" aria-hidden="true" />}
+    </section>
+  )
+
+  const renderVerdict = () => (
+    <section className={`ra-verdict-card${verdict ? ` ra-verdict-card--${verdict}` : ''}${writingKey === 'recommendation' ? ' is-writing' : ''}`} aria-label="Итоговая рекомендация ИИ">
+      <div className="ra-verdict-card__head">
+        <h3>Итоговая рекомендация ИИ</h3>
+        {verdictLabel && <span className="ra-verdict-card__pick">{verdictLabel}</span>}
+      </div>
+      <div className="ra-verdicts" role="group" aria-label="Выберите итоговую рекомендацию">
+        {VERDICTS.map(({ value, label, hint }) => (
+          <button
+            key={value}
+            type="button"
+            className={`ra-verdict ra-verdict--${value}${verdict === value ? ' is-suggested' : ''}${currentRecommendation === value ? ' is-selected' : ''}`}
+            onClick={() => onPickRecommendation(value)}
+            aria-pressed={currentRecommendation === value}
+          >
+            <span>{label}</span>
+            <small>{currentRecommendation === value ? 'Ваш выбор' : verdict === value ? 'Советует ИИ' : hint}</small>
+          </button>
+        ))}
+      </div>
+      {verdictSection?.reasons.length ? (
+        <ol className="ra-reasons">
+          {verdictSection.reasons.map((reason, index) => <li key={index}>{reason}</li>)}
+        </ol>
+      ) : (
+        <p className="ra-muted">
+          {running ? 'Рекомендация появится в конце анализа, после оценки всех критериев.' : 'Модель не сформулировала рекомендацию.'}
+        </p>
+      )}
+      {!!average && <p className="ra-muted">Средняя оценка по критериям: <b>{average.toFixed(1).replace('.', ',')} из 5</b></p>}
+    </section>
+  )
+
+  const renderCriterion = (section: AssistantSection) => {
+    const open = expanded.has(section.key)
+    return (
+      <section key={section.key} className={`ra-crit${open ? ' is-open' : ''}${writingKey === section.key ? ' is-writing' : ''}`}>
+        <div className="ra-crit__head">
+          <button className="ra-crit__toggle" type="button" onClick={() => toggle(section.key)} aria-expanded={open}>
+            <span className="ra-crit__chevron" aria-hidden="true">›</span>
+            <span className="ra-crit__title">{section.title}</span>
+          </button>
+          {section.complete && <ScoreMeter score={section.score} compact={!wide} />}
+          {section.complete && (
+            <button className="ra-insert" type="button" onClick={() => insert(section, section.key as CriterionKey)} title="Вставить замечание в поле этого критерия">
+              {inserted === `${section.key}:${section.key}` ? 'Готово' : 'Вставить'}
             </button>
           )}
         </div>
-      </header>
+        {open && (
+          <div className="ra-crit__body">
+            <MarkdownLite text={section.observations} />
+            {section.remark && (
+              <blockquote className="ra-remark">
+                <span className="ra-remark__label">Замечание для формы</span>
+                {section.remark}
+              </blockquote>
+            )}
+            {writingKey === section.key && <span className="ra-caret" aria-hidden="true" />}
+          </div>
+        )}
+      </section>
+    )
+  }
 
-      {(running || stage) && (
-        <ol className="ra-steps" aria-label="Ход анализа">
-          {STAGES.map((step, index) => {
-            const isCurrent = running && index === currentStage
-            const isDone = status === 'done' || index < currentStage
-            return (
-              <li key={step.key} className={`ra-steps__item${isCurrent ? ' is-current' : ''}${isDone ? ' is-done' : ''}`}>
-                <span className="ra-steps__dot" aria-hidden="true">{isDone ? '✓' : index + 1}</span>
-                <span>{step.label}</span>
-              </li>
-            )
-          })}
-        </ol>
-      )}
-
-      {running && (
-        <p className="ra__status" role="status">
-          <span className="ra__pulse" aria-hidden="true" />
-          {stageLabel || 'Подключаемся к сервису'}
-          {elapsed && <span className="ra__elapsed">{elapsed}</span>}
-        </p>
-      )}
-
+  const renderMaterials = () => (
+    <>
       {context && (
         <dl className="ra-facts" aria-label="Что увидела модель">
           {context.pages ? <div><dt>Страниц</dt><dd>{context.pages}</dd></div> : null}
@@ -283,158 +378,190 @@ export default function ReviewAssistantPanel({
         </dl>
       )}
       {context && (context.pdf_attached || context.images_sent > 0) && (
-        <p className="ra__note">
+        <p className="ra-muted">
           {context.pdf_attached
-            ? 'PDF передан модели целиком: она видит страницы так, как они свёрстаны, вместе с рисунками и формулами.'
+            ? 'PDF передан модели целиком: она видит страницы вместе с рисунками, графиками и формулами.'
             : `Модели переданы изображения рисунков: ${context.images_sent}.`}
         </p>
       )}
       {context?.warnings.map((warning) => <p className="ra__warning" key={warning}>{warning}</p>)}
-
       {links && links.checked > 0 && (
-        <details className={`ra-links${linkProblems.length ? ' ra-links--problems' : ''}`}>
+        <details className={`ra-links${linkProblems.length ? ' ra-links--problems' : ''}`} open={linkProblems.length > 0 && linkProblems.length <= 5}>
           <summary>
-            Проверено ссылок: {links.checked}. Найдено: {linksOk}
+            Проверено ссылок: {links.checked}, найдено: {linksOk}
             {linkProblems.length ? `, с проблемами: ${linkProblems.length}` : ', проблем нет'}
-            {links.counts.restricted ? `, закрыто для проверки: ${links.counts.restricted}` : ''}
           </summary>
           {linkProblems.length > 0 && (
             <ul>
               {linkProblems.map((problem) => (
                 <li key={problem.target}>
                   <span className="ra-links__kind">{problem.kind === 'doi' ? 'DOI' : 'URL'}</span>
-                  <a
-                    href={problem.kind === 'doi' ? `https://doi.org/${problem.target}` : problem.target}
-                    target="_blank" rel="noreferrer noopener"
-                  >{problem.target}</a>
-                  <span className="ra-links__status">
-                    {LINK_STATUS[problem.status] || problem.status}{problem.http_status ? `, HTTP ${problem.http_status}` : ''}
-                  </span>
+                  <a href={problem.kind === 'doi' ? `https://doi.org/${problem.target}` : problem.target} target="_blank" rel="noreferrer noopener">{problem.target}</a>
+                  <span className="ra-links__status">{LINK_STATUS[problem.status] || problem.status}{problem.http_status ? `, HTTP ${problem.http_status}` : ''}</span>
                 </li>
               ))}
             </ul>
           )}
         </details>
       )}
-
-      {error && (
-        <div className="ra__error" role="alert">
-          <strong>Анализ не завершён.</strong> {error}
-          {hasResult ? ' Уже полученная часть сохранена ниже.' : ' Попробуйте запустить анализ ещё раз.'}
-        </div>
+      {byTab('materials').map((section) => renderPlain(section, true))}
+      {!context && !byTab('materials').length && (
+        <p className="ra-muted">{running ? 'Материалы ещё разбираются…' : 'Сведения о таблицах, рисунках и ссылках появятся после нового анализа.'}</p>
       )}
-      {status === 'stopped' && <p className="ra__note">Анализ остановлен. Полученная часть доступна ниже.</p>}
+    </>
+  )
 
-      {sections.length > 0 && (
-        <nav className="ra-toc" aria-label="Разделы анализа">
-          {sections.map((section) => (
+  const tabs: { key: AssistantTab; label: string; badge?: string }[] = [
+    { key: 'summary', label: 'Итог', badge: verdictLabel },
+    { key: 'criteria', label: 'Критерии', badge: criteria.length ? `${readyCriteria.length}/8` : undefined },
+    { key: 'materials', label: 'Материалы', badge: linkProblems.length ? `${linkProblems.length} !` : undefined },
+  ]
+
+  // Collapsed rail on wide screens, floating launcher on narrow ones.
+  if (!visible) {
+    const launcher = (
+      <>
+        <span className={`ra-launcher__dot${running ? ' is-running' : verdict ? ` is-${verdict}` : ''}`} aria-hidden="true" />
+        <span>ИИ-помощник</span>
+        {running ? <small>{elapsed}</small> : verdictLabel ? <small>{verdictLabel}</small> : null}
+      </>
+    )
+    return wide ? (
+      <button className="ra-rail" type="button" onClick={() => setCollapsed(false)} aria-label="Развернуть помощника рецензента">
+        {launcher}
+      </button>
+    ) : (
+      <button className="ra-launcher" type="button" onClick={() => setDrawerOpen(true)} aria-label="Открыть помощника рецензента">
+        {launcher}
+      </button>
+    )
+  }
+
+  return (
+    <>
+      {!wide && <div className="ra-backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
+      <aside
+        className={`ra ${wide ? 'ra--side' : 'ra--drawer'}${running ? ' ra--running' : ''}`}
+        aria-labelledby="ra-title"
+        aria-busy={running}
+        role={wide ? undefined : 'dialog'}
+        aria-modal={wide ? undefined : true}
+      >
+        <header className="ra__head">
+          <h2 id="ra-title">ИИ-помощник</h2>
+          {running && <span className="ra__elapsed">{elapsed}</span>}
+          <div className="ra__head-actions">
+            {running ? (
+              <button className="button button--ghost button--compact ra__stop" type="button" onClick={stop}>Стоп</button>
+            ) : (
+              <button className="button button--primary button--compact" type="button" onClick={start}>
+                {hasResult ? 'Заново' : 'Запустить анализ'}
+              </button>
+            )}
             <button
-              key={section.key}
+              className="ra__icon-btn"
               type="button"
-              className={`ra-toc__item${writingKey === section.key ? ' is-writing' : ''}${section.score !== null && section.score <= 2 ? ' is-weak' : ''}`}
-              onClick={() => jumpTo(section.key)}
-            >
-              {section.title}
-              {section.score !== null && <b>{section.score}</b>}
-            </button>
-          ))}
-        </nav>
-      )}
+              onClick={() => (wide ? setCollapsed(true) : setDrawerOpen(false))}
+              aria-label={wide ? 'Свернуть панель' : 'Закрыть панель'}
+              title={wide ? 'Свернуть' : 'Закрыть'}
+            >{wide ? '»' : '×'}</button>
+          </div>
+        </header>
 
-      {hasResult && (
-        <div className="ra__body" ref={bodyRef} onScroll={onScroll}>
-          {restoredAt && !running && (
-            <p className="ra__note">Последний анализ от {new Date(restoredAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}.</p>
-          )}
-          {preamble && <MarkdownLite text={preamble} className="ra-preamble" />}
-          {sections.map((section) => (
-            <section
-              key={section.key}
-              id={`ra-section-${section.key}`}
-              className={`ra-section${writingKey === section.key ? ' is-writing' : ''}${section.isCriterion ? ' ra-section--criterion' : ''}`}
-            >
-              <header className="ra-section__head">
-                <h3>{section.title}</h3>
-                {section.isCriterion && section.complete && <ScoreMeter score={section.score} />}
-              </header>
+        {running && (
+          <div className="ra-progress" role="status">
+            <div className="ra-progress__track"><i style={{ width: `${Math.max(progress, 0.08) * 100}%` }} /></div>
+            <span>{stageLabel || 'Подключаемся к сервису'}</span>
+          </div>
+        )}
 
-              {section.key === 'recommendation' ? (
+        {error && (
+          <div className="ra__error" role="alert">
+            <strong>Анализ не завершён.</strong> {error}
+            {hasResult ? ' Полученная часть сохранена.' : ' Запустите анализ ещё раз.'}
+          </div>
+        )}
+        {status === 'stopped' && <p className="ra-muted ra__pad">Анализ остановлен, полученная часть сохранена.</p>}
+
+        {!hasResult && !running ? (
+          <div className="ra-empty">
+            <p>
+              Помощник прочитает рукопись целиком — текст, таблицы, рисунки, графики и список
+              литературы, — проверит DOI и ссылки и подготовит черновик по всем восьми критериям
+              с итоговой рекомендацией.
+            </p>
+            <p className="ra-muted">Анализ занимает 1–3 минуты. Всё, что он предложит, нужно проверить: решение остаётся за вами.</p>
+          </div>
+        ) : (
+          <>
+            <nav className="ra-tabs" role="tablist" aria-label="Разделы анализа">
+              {tabs.map(({ key, label, badge }) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === key}
+                  className={`ra-tabs__tab${tab === key ? ' is-active' : ''}${writingKey && tabOf(writingKey) === key ? ' is-writing' : ''}`}
+                  onClick={() => chooseTab(key)}
+                >
+                  {label}
+                  {badge && <b>{badge}</b>}
+                </button>
+              ))}
+            </nav>
+
+            <div className="ra__body" ref={bodyRef} onScroll={onScroll} role="tabpanel">
+              {restoredAt && !running && tab === 'summary' && (
+                <p className="ra-muted">Анализ от {new Date(restoredAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}</p>
+              )}
+              {running && !sections.length && (
+                text ? <div className="ra-block is-writing"><MarkdownLite text={text} /><span className="ra-caret" aria-hidden="true" /></div>
+                  : <div className="ra-skeleton" aria-hidden="true"><i /><i /><i /></div>
+              )}
+
+              {tab === 'summary' && (
                 <>
-                  <div className="ra-verdicts" role="group" aria-label="Итоговая рекомендация">
-                    {(['accept', 'major_revision', 'reject'] as const).map((value) => (
-                      <button
-                        key={value}
-                        type="button"
-                        className={`ra-verdict ra-verdict--${value}${recommendation === value ? ' is-suggested' : ''}${currentRecommendation === value ? ' is-selected' : ''}`}
-                        onClick={() => onPickRecommendation(value)}
-                        aria-pressed={currentRecommendation === value}
-                      >
-                        <span>{formatReviewRecommendation(value, lang)}</span>
-                        <small>
-                          {currentRecommendation === value ? 'Ваш выбор' : recommendation === value ? 'Предлагает ИИ' : 'Выбрать'}
-                        </small>
+                  {renderVerdict()}
+                  {preamble && <MarkdownLite text={preamble} />}
+                  {byTab('summary').filter((s) => s.key !== 'recommendation').map((section) => renderPlain(section, section.key !== 'strengths'))}
+                </>
+              )}
+
+              {tab === 'criteria' && (
+                criteria.length ? (
+                  <>
+                    <div className="ra-crit-tools">
+                      <button className="ra-link-btn" type="button" onClick={() => setExpanded(expanded.size ? new Set() : new Set(criteria.map((c) => c.key)))}>
+                        {expanded.size ? 'Свернуть все' : 'Развернуть все'}
                       </button>
-                    ))}
-                  </div>
-                  <MarkdownLite text={section.body.replace(/`(accept|major_revision|reject)`\.?/, '').trim()} />
-                </>
-              ) : (
-                <>
-                  <MarkdownLite text={section.isCriterion ? section.observations : section.body} />
-                  {section.isCriterion && section.remark && (
-                    <blockquote className="ra-remark">
-                      <span className="ra-remark__label">Предлагаемое замечание</span>
-                      {section.remark}
-                    </blockquote>
-                  )}
-                </>
+                    </div>
+                    {criteria.map(renderCriterion)}
+                  </>
+                ) : <p className="ra-muted">{running ? 'Критерии появятся после разбора материалов…' : 'Критериев в этом анализе нет.'}</p>
               )}
 
-              {section.complete && (section.isCriterion || COMMENT_SECTIONS.has(section.key)) && (
-                <div className="ra-section__actions">
-                  {section.isCriterion && (
-                    <button className="ra-insert" type="button" onClick={() => insert(section, section.key as CriterionKey)}>
-                      {inserted === `${section.key}:${section.key}` ? 'Вставлено' : 'Вставить в критерий'}
-                    </button>
-                  )}
-                  {COMMENT_SECTIONS.has(section.key) && (
-                    <button className="ra-insert" type="button" onClick={() => insert(section, 'comments')}>
-                      {inserted === `${section.key}:comments` ? 'Добавлено' : 'Добавить в комментарии'}
-                    </button>
-                  )}
-                </div>
-              )}
-              {writingKey === section.key && <span className="ra-caret" aria-hidden="true" />}
-            </section>
-          ))}
-          {running && sections.length === 0 && (
-            <div className="ra-section is-writing"><MarkdownLite text={text} /><span className="ra-caret" aria-hidden="true" /></div>
-          )}
-        </div>
-      )}
+              {tab === 'materials' && renderMaterials()}
+            </div>
 
-      {running && !hasResult && (
-        <div className="ra-skeleton" aria-hidden="true"><i /><i /><i /></div>
-      )}
+            {running && !follow && (
+              <button className="ra__follow" type="button" onClick={() => { setFollow(true); const el = bodyRef.current; if (el) el.scrollTop = el.scrollHeight }}>
+                К новому тексту
+              </button>
+            )}
 
-      {running && !follow && (
-        <button className="ra__follow" type="button" onClick={() => { setFollow(true); const el = bodyRef.current; if (el) el.scrollTop = el.scrollHeight }}>
-          К новому тексту
-        </button>
-      )}
-
-      {hasResult && !running && (
-        <footer className="ra__foot">
-          <button className="button button--ghost button--compact" type="button" onClick={copyAll}>
-            {copied ? 'Скопировано' : 'Скопировать анализ'}
-          </button>
-          {criteria.length > 0 && (
-            <button className="button button--primary button--compact" type="button" onClick={insertAll}>
-              {inserted === 'all' ? 'Критерии заполнены' : `Заполнить критерии (${criteria.length})`}
-            </button>
-          )}
-        </footer>
-      )}
-    </aside>
+            {hasResult && !running && (
+              <footer className="ra__foot">
+                <button className="ra-link-btn" type="button" onClick={copyAll}>{copied ? 'Скопировано' : 'Копировать всё'}</button>
+                {readyCriteria.length > 0 && (
+                  <button className="button button--primary button--compact" type="button" onClick={insertAll}>
+                    {inserted === 'all' ? 'Критерии заполнены' : 'Заполнить все критерии'}
+                  </button>
+                )}
+              </footer>
+            )}
+          </>
+        )}
+      </aside>
+    </>
   )
 }

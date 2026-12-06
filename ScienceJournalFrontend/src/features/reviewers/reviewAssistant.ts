@@ -37,6 +37,8 @@ export type AssistantSection = {
   score: number | null
   remark: string
   recommendation: AssistantRecommendation | null
+  /** Up to three key reasons behind the recommendation. */
+  reasons: string[]
   complete: boolean
   isCriterion: boolean
 }
@@ -68,6 +70,14 @@ export function parseAnalysis(text: string, finished: boolean) {
     const remark = bodyLines.filter((l) => l.trim().startsWith('>')).map((l) => l.trim().replace(/^>\s?/, '')).join(' ').trim()
     const observations = bodyLines.filter((l) => !l.trim().startsWith('>')).join('\n').trim()
     const code = /`(accept|major_revision|reject)`/.exec(body)
+    let reasons: string[] = []
+    if (section.key === 'recommendation') {
+      const rest = body.replace(/`(accept|major_revision|reject)`[.:]?/, '').trim()
+      const item = /^(\d+[.)]|[-*•])\s+/
+      reasons = rest.split('\n').map((l) => l.trim()).filter((l) => item.test(l)).map((l) => l.replace(item, ''))
+      if (!reasons.length && rest) reasons = rest.replace(/^[—–-]\s*/, '').split(/(?<=[.!?])\s+/).filter(Boolean)
+      reasons = reasons.slice(0, 3)
+    }
     return {
       key: section.key,
       title: SECTION_TITLES[section.key] || section.title || section.key,
@@ -76,6 +86,7 @@ export function parseAnalysis(text: string, finished: boolean) {
       score,
       remark,
       recommendation: section.key === 'recommendation' && code ? (code[1] as AssistantRecommendation) : null,
+      reasons,
       complete: finished || index < raw.length - 1,
       isCriterion: (CRITERION_KEYS as readonly string[]).includes(section.key),
     }
@@ -106,4 +117,12 @@ export function toPlainText(markdown: string): string {
 /** What goes into a form field: the suggested remark, or the whole section as plain text. */
 export function insertionText(section: AssistantSection): string {
   return section.remark || toPlainText(section.observations || section.body)
+}
+
+export type AssistantTab = 'summary' | 'criteria' | 'materials'
+
+export function tabOf(key: string): AssistantTab {
+  if ((CRITERION_KEYS as readonly string[]).includes(key)) return 'criteria'
+  if (key === 'materials' || key === 'references') return 'materials'
+  return 'summary'
 }
