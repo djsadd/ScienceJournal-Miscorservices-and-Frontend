@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import struct
 import unittest
@@ -80,6 +81,7 @@ class DocxExtractionTests(unittest.TestCase):
         self.assertEqual(len(self.bundle.references), 2)
 
 
+@unittest.skipUnless(importlib.util.find_spec("reportlab"), "reportlab is needed only to build a test PDF")
 class PdfExtractionTests(unittest.TestCase):
     def test_pdf_is_attached_and_text_paged(self):
         from reportlab.pdfgen import canvas
