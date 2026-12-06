@@ -65,8 +65,42 @@ export interface AuthTokens {
   tokenType?: string
 }
 
+export type AIReviewStage = 'extract' | 'links' | 'analysis' | 'writing'
+
+export type AIReviewContext = {
+  file_kind: 'docx' | 'pdf' | 'text' | null
+  pages: number | null
+  words: number
+  tables: number
+  figures: number
+  charts: number
+  images_sent: number
+  pdf_attached: boolean
+  links: number
+  dois: number
+  references: number
+  warnings: string[]
+}
+
+export type AIReviewLinkProblem = {
+  kind: 'doi' | 'url'
+  target: string
+  status: string
+  http_status?: number
+}
+
+export type AIReviewLinks = {
+  checked: number
+  counts: Record<string, number>
+  problems: AIReviewLinkProblem[]
+}
+
 export type AIReviewStreamEvent =
   | { type: 'started'; review_id: number; model: string }
+  | { type: 'stage'; stage: AIReviewStage; label: string }
+  | ({ type: 'context' } & AIReviewContext)
+  | ({ type: 'links' } & AIReviewLinks)
+  | { type: 'heartbeat' }
   | { type: 'delta'; text: string }
   | { type: 'completed'; review_id: number; recommendation: null }
   | { type: 'error'; message: string }
@@ -246,7 +280,15 @@ export const api = {
     })
     let response = await send()
     if (response.status === 401 && await doRefresh()) response = await send()
-    if (!response.ok) throw new Error((await response.text()) || `API error ${response.status}`)
+    if (!response.ok) {
+      const text = await response.text()
+      let detail = text
+      try {
+        const parsed = JSON.parse(text) as { detail?: unknown }
+        if (parsed.detail) detail = typeof parsed.detail === 'string' ? parsed.detail : JSON.stringify(parsed.detail)
+      } catch { /* plain text body */ }
+      throw new ApiError(detail || `API error ${response.status}`, { status: response.status, bodyText: text, url: response.url })
+    }
     if (!response.body) throw new Error('Браузер не поддерживает потоковый ответ')
     const reader = response.body.getReader()
     const decoder = new TextDecoder()

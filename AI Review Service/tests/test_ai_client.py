@@ -1,6 +1,8 @@
 import unittest
 
-from app.ai_client import AIProviderError, _validate_result
+from app.ai_client import AIProviderError, ReviewSource, _validate_result, build_responses_content
+from app.link_check import LinkResult
+from app.manuscript import ImageAsset, ManuscriptBundle
 
 
 class ValidateResultTests(unittest.TestCase):
@@ -35,6 +37,29 @@ class ValidateResultTests(unittest.TestCase):
         result["scores"]["novelty"] = 6
         with self.assertRaises(AIProviderError):
             _validate_result(result)
+
+
+class BuildContentTests(unittest.TestCase):
+    def test_figures_pdf_and_link_checks_reach_the_model(self):
+        bundle = ManuscriptBundle(
+            text="Body [[Таблица 1]]\n| a | b |", file_kind="pdf", file_name="p.pdf", pdf_bytes=b"%PDF-1.4",
+            images=[ImageAsset(label="Рисунок 1", mime="image/png", data=b"png", caption="Рисунок 1 — Кривая")],
+            references=["1. Ref"], tables_count=1, figures_count=1,
+        )
+        source = ReviewSource(title="T", keywords=["k1"], bundle=bundle,
+                              links=[LinkResult(kind="doi", target="10.1/x", status="not_found")])
+        parts = build_responses_content(source, "ru")
+        text = parts[0]["text"]
+        self.assertIn("| a | b |", text)
+        self.assertIn("10.1/x: НЕ НАЙДЕН", text)
+        self.assertIn("Ключевые слова: k1", text)
+        self.assertEqual([p["type"] for p in parts[1:]], ["input_file", "input_text", "input_image"])
+        self.assertTrue(parts[1]["file_data"].startswith("data:application/pdf;base64,"))
+        self.assertIn("Кривая", parts[2]["text"])
+
+    def test_abstract_only_is_marked_preliminary(self):
+        parts = build_responses_content(ReviewSource(title="T", abstract="A"), "en")
+        self.assertIn("предварительный", parts[0]["text"])
 
 
 if __name__ == "__main__":

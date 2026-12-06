@@ -6,29 +6,10 @@ import Alert from '../shared/components/Alert'
 import Toast from '../shared/components/Toast'
 import { toApiFilesUrl } from '../shared/url'
 import { formatArticleStatus, formatArticleType, formatReviewRecommendation } from '../shared/labels'
+import ReviewAssistantPanel from '../features/reviewers/ReviewAssistantPanel'
+import type { CriterionKey } from '../features/reviewers/reviewAssistant'
 
-type ReviewCriterionKey =
-  | 'importance_applicability' | 'novelty_application' | 'originality' | 'innovation_product'
-  | 'results_significance' | 'coherence' | 'style_quality' | 'editorial_compliance'
-
-type ReviewAssistantResult = {
-  criteria: Record<ReviewCriterionKey, string>
-  summary: string
-  recommendation: 'accept' | 'major_revision' | 'reject'
-}
-
-const assistantCriterionLabels: Record<ReviewCriterionKey, string> = {
-  importance_applicability: 'Важность и применимость',
-  novelty_application: 'Новизна и применение',
-  originality: 'Оригинальность',
-  innovation_product: 'Новый процесс, услуга или продукт',
-  results_significance: 'Значимость результатов',
-  coherence: 'Логичность и связность',
-  style_quality: 'Научный стиль и язык',
-  editorial_compliance: 'Требования редакции',
-}
-
-const assistantCriterionKeys = Object.keys(assistantCriterionLabels) as ReviewCriterionKey[]
+type ReviewCriterionKey = CriterionKey
 
 const reviewCriterionLabels: Record<'ru' | 'en', Record<ReviewCriterionKey, string>> = {
   ru: {
@@ -69,10 +50,6 @@ export default function ReviewDetailsPage() {
   const [declineReason, setDeclineReason] = useState('')
   const [declineError, setDeclineError] = useState<string | null>(null)
   const [declining, setDeclining] = useState(false)
-  const [assistantResult, setAssistantResult] = useState<ReviewAssistantResult | null>(null)
-  const [assistantLoading, setAssistantLoading] = useState(false)
-  const [assistantError, setAssistantError] = useState<string | null>(null)
-  const [assistantModalOpen, setAssistantModalOpen] = useState(false)
   const [lang, setLang] = useState<'ru' | 'en' | 'kz'>(() => {
     const params = new URLSearchParams(window.location.search)
     const fromQuery = params.get('lang') as 'ru' | 'en' | 'kz' | null
@@ -161,38 +138,41 @@ export default function ReviewDetailsPage() {
     setDraft((d) => ({ ...d, [key]: value }))
   }
 
-  const requestReviewAssistant = async () => {
-    const articleId = data?.article?.id ?? data?.article_id
-    if (!articleId || assistantLoading || isReadOnly) return
-    setAssistantError(null)
-    setAssistantLoading(true)
-    try {
-      const result = await api.post<ReviewAssistantResult>('/ai-reviews/assistant', {
-        article_id: articleId,
-        language: lang === 'kz' ? 'kk' : lang,
+  const flashField = (key: string) => {
+    const el = document.getElementById(`review-field-${key}`)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.classList.remove('review-field--flash')
+    void el.offsetWidth
+    el.classList.add('review-field--flash')
+  }
+
+  // Insert AI text without losing what the reviewer already wrote.
+  const mergeText = (current: string, addition: string) => {
+    const existing = current.trim()
+    if (!existing) return addition
+    if (existing.includes(addition.trim())) return current
+    return `${existing}
+
+${addition}`
+  }
+
+  const insertIntoField = (key: CriterionKey | 'comments', text: string) => {
+    if (!text.trim()) return
+    setDraft((current) => ({ ...current, [key]: mergeText(current[key], text) }))
+    window.setTimeout(() => flashField(key), 0)
+  }
+
+  const insertAllCriteria = (values: Partial<Record<CriterionKey, string>>) => {
+    setDraft((current) => {
+      const next = { ...current }
+      ;(Object.entries(values) as [CriterionKey, string][]).forEach(([key, text]) => {
+        if (text?.trim()) next[key] = mergeText(next[key], text)
       })
-      setAssistantResult(result)
-      setAssistantModalOpen(true)
-    } catch (e: any) {
-      const detail = e instanceof ApiError && typeof e.bodyJson === 'object' && e.bodyJson
-        ? (e.bodyJson as { detail?: string }).detail
-        : null
-      setAssistantError(detail || e?.message || 'Не удалось получить подсказки помощника')
-    } finally {
-      setAssistantLoading(false)
-    }
-  }
-
-  const applyAssistantCriterion = (key: ReviewCriterionKey) => {
-    const text = assistantResult?.criteria[key]?.trim()
-    if (!text) return
-    setDraft((current) => ({ ...current, [key]: text }))
-  }
-
-  const applyAllAssistantCriteria = () => {
-    if (!assistantResult) return
-    setDraft((current) => ({ ...current, ...assistantResult.criteria }))
-    setAssistantModalOpen(false)
+      return next
+    })
+    const first = Object.keys(values)[0]
+    if (first) window.setTimeout(() => flashField(first), 0)
   }
 
   const validRecommendations = ['accept', 'major_revision', 'reject'] as const
@@ -202,6 +182,8 @@ export default function ReviewDetailsPage() {
     const st = (data?.status || '').toString()
     return st === 'submitted' || st === 'completed' || st === 'cancelled'
   }, [data])
+
+  const assistantArticleId = !loading && data && !isReadOnly ? (data.article?.id ?? data.article_id ?? null) : null
 
   const makePayload = () => {
     const payload: Record<string, any> = {}
@@ -368,7 +350,8 @@ export default function ReviewDetailsPage() {
         </section>
       )}
 
-      <div className="panel">
+      <div className={`review-workspace${assistantArticleId ? ' review-workspace--split' : ''}`}>
+      <div className="panel review-workspace__form">
         {success ? <Alert variant="success" className="mb-2" title={success} /> : null}
         {loading ? (
           <div className="table__empty">Загрузка…</div>
@@ -393,30 +376,6 @@ export default function ReviewDetailsPage() {
               {data.previous_review.recommendation && <p style={{ marginTop: '0.75rem' }}><strong>Рекомендация:</strong> {formatReviewRecommendation(data.previous_review.recommendation, lang)}</p>}
             </section>
           )}
-          {!isReadOnly && (
-            <section className="ai-review-panel review-assistant" aria-labelledby="review-assistant-title">
-              <div className="review-assistant__header">
-                <div>
-                  <p className="eyebrow">Необязательный инструмент</p>
-                  <h3 className="panel-title" id="review-assistant-title">Помощник рецензента</h3>
-                  <p className="subtitle">Кратко анализирует каждый критерий и предлагает один из трёх итоговых вариантов. Решение остаётся за рецензентом.</p>
-                </div>
-                <button className="button button--primary" type="button" onClick={requestReviewAssistant} disabled={assistantLoading}>
-                  {assistantLoading ? 'Анализируем рукопись…' : assistantResult ? 'Сформировать заново' : 'Получить подсказки'}
-                </button>
-              </div>
-              {assistantError && <Alert variant="error" title="Помощник недоступен">{assistantError}</Alert>}
-              {assistantResult && (
-                <div className="review-assistant__actions">
-                  <span className="form-hint">Структурированный анализ готов.</span>
-                  <button className="button button--ghost" type="button" onClick={() => setAssistantModalOpen(true)}>
-                    Открыть результат
-                  </button>
-                </div>
-              )}
-              {assistantLoading && <div className="ai-stream-cursor" aria-hidden="true" />}
-            </section>
-          )}
           <form className="auth-form">
             <div className="grid grid-2">
               {isReadOnly && (
@@ -427,10 +386,11 @@ export default function ReviewDetailsPage() {
               )}
 
               <div className="form-field" style={{ gridColumn: '1 / -1' }}>
-                <label className="form-label">{lang === 'en' ? 'Comments' : 'Комментарии'}</label>
+                <label className="form-label" htmlFor="review-field-comments">{lang === 'en' ? 'Comments' : 'Комментарии'}</label>
                 <textarea
-                  className="text-input"
-                  rows={3}
+                  id="review-field-comments"
+                  className="text-input review-field"
+                  rows={4}
                   placeholder={lang === 'en' ? 'Enter review comments' : 'Введите комментарии к рецензии'}
                   value={draft.comments}
                   onChange={(e) => onChange('comments', e.target.value)}
@@ -440,10 +400,11 @@ export default function ReviewDetailsPage() {
 
               {(Object.keys(reviewCriterionLabels.ru) as ReviewCriterionKey[]).map((key) => (
                 <div className="form-field" key={key} style={{ gridColumn: '1 / -1' }}>
-                  <label className="form-label">{reviewCriterionLabels[lang === 'en' ? 'en' : 'ru'][key]}</label>
+                  <label className="form-label" htmlFor={`review-field-${key}`}>{reviewCriterionLabels[lang === 'en' ? 'en' : 'ru'][key]}</label>
                   <textarea
-                    className="text-input"
-                    rows={3}
+                    id={`review-field-${key}`}
+                    className="text-input review-field"
+                    rows={4}
                     placeholder="Введите оценку и замечания по этому критерию"
                     value={(draft as any)[key]}
                     onChange={(e) => onChange(key as any, e.target.value)}
@@ -482,60 +443,6 @@ export default function ReviewDetailsPage() {
               )}
             </div>
           </form>
-          {assistantModalOpen && assistantResult && (
-            <div className="modal-backdrop" onClick={() => setAssistantModalOpen(false)}>
-              <div className="modal modal--review-detail assistant-result-modal" role="dialog" aria-modal="true" aria-labelledby="assistant-result-title" onClick={(event) => event.stopPropagation()}>
-                <div className="modal__header assistant-result-modal__header">
-                  <div>
-                    <p className="eyebrow">Черновик для проверки</p>
-                    <h3 className="panel-title" id="assistant-result-title">ИИ-анализ готов</h3>
-                  </div>
-                  <button className="modal__close" type="button" aria-label="Закрыть" onClick={() => setAssistantModalOpen(false)}>×</button>
-                </div>
-                <div className="modal__body">
-                  <div className="assistant-summary">
-                    <strong>Краткий итог</strong>
-                    <p>{assistantResult.summary}</p>
-                  </div>
-
-                  <div className="assistant-recommendations" aria-label="Три варианта итоговой рекомендации">
-                    {recommendationOptions.map((value) => (
-                      <button
-                        className={`assistant-recommendation assistant-recommendation--${value}${assistantResult.recommendation === value ? ' assistant-recommendation--suggested' : ''}${draft.recommendation === value ? ' assistant-recommendation--selected' : ''}`}
-                        key={value}
-                        type="button"
-                        onClick={() => onChange('recommendation', value)}
-                      >
-                        <span>{formatReviewRecommendation(value, lang)}</span>
-                        {assistantResult.recommendation === value && <strong>Рекомендация ИИ</strong>}
-                        {draft.recommendation === value && <small>Выбрано вами</small>}
-                      </button>
-                    ))}
-                  </div>
-
-                  <p className="form-hint assistant-disclaimer">Результат сформирован автоматически. Проверьте его по рукописи — окончательное решение принимает рецензент.</p>
-
-                  <div className="assistant-criteria">
-                    {assistantCriterionKeys.map((key) => (
-                      <article className="assistant-criterion" key={key}>
-                        <div className="assistant-criterion__header">
-                          <h4>{assistantCriterionLabels[key]}</h4>
-                          <button className="button button--ghost button--compact" type="button" onClick={() => applyAssistantCriterion(key)}>
-                            Вставить в поле
-                          </button>
-                        </div>
-                        <p>{assistantResult.criteria[key]}</p>
-                      </article>
-                    ))}
-                  </div>
-                </div>
-                <div className="modal__footer assistant-result-modal__footer">
-                  <button className="button button--ghost" type="button" onClick={() => setAssistantModalOpen(false)}>Закрыть</button>
-                  <button className="button button--primary" type="button" onClick={applyAllAssistantCriteria}>Заполнить все критерии</button>
-                </div>
-              </div>
-            </div>
-          )}
           {confirmOpen && (
             <div className="modal-backdrop" onClick={() => !saving && setConfirmOpen(false)}>
               <div className="modal review-submit-modal" role="dialog" aria-modal="true" aria-labelledby="review-submit-title" onClick={(event) => event.stopPropagation()}>
@@ -618,6 +525,19 @@ export default function ReviewDetailsPage() {
           )}
           </>
         )}
+      </div>
+      {assistantArticleId ? (
+        <div className="review-workspace__assistant">
+          <ReviewAssistantPanel
+            articleId={assistantArticleId}
+            lang={lang}
+            currentRecommendation={draft.recommendation}
+            onInsert={insertIntoField}
+            onInsertAllCriteria={insertAllCriteria}
+            onPickRecommendation={(value) => onChange('recommendation', value)}
+          />
+        </div>
+      ) : null}
       </div>
       <Toast open={!!toastOpen} message={success || ''} onClose={() => setToastOpen(false)} />
 
