@@ -1,0 +1,126 @@
+.rw {
+  --rw-ink: #2b2f3c;
+  --rw-muted: #7d6a6f;
+  --rw-rule: #ece2e5;
+  --rw-brand: #7a1237;
+  --rw-brand-soft: #f8eef1;
+  --rw-good: #1f7a4d;
+  --rw-mid: #a15c07;
+  --rw-bad: #b42318;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  min-width: 0;
+  color: var(--rw-ink);
+}
+
+/* Step filter */
+.rw-steps {
+  position: sticky; top: 0; z-index: 5;
+  display: grid; gap: 0.55rem;
+  margin: -0.25rem -0.25rem 0; padding: 0.6rem 0.25rem 0.7rem;
+  background: #fff; border-bottom: 1px solid var(--rw-rule);
+}
+.rw-steps__top { display: flex; align-items: center; gap: 0.75rem; }
+.rw-steps__progress { font-size: 0.8rem; color: var(--rw-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rw-steps__bar { flex: 1; height: 4px; border-radius: 2px; background: var(--rw-rule); overflow: hidden; }
+.rw-steps__bar i { display: block; height: 100%; background: var(--rw-good); transition: width 0.3s ease; }
+.rw-steps__chips { display: flex; gap: 0.35rem; overflow-x: auto; scrollbar-width: thin; padding-bottom: 0.15rem; }
+.rw-chip {
+  flex: none; display: inline-flex; align-items: center; gap: 0.4rem;
+  padding: 0.4rem 0.7rem 0.4rem 0.45rem; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--rw-rule); background: #fff; color: var(--rw-ink);
+  font-size: 0.8rem; font-weight: 600; white-space: nowrap;
+}
+.rw-chip:hover { border-color: var(--rw-brand); }
+.rw-chip__mark {
+  display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  background: #f3eef0; color: var(--rw-muted); font-size: 0.7rem; font-weight: 700;
+}
+.rw-chip.is-done .rw-chip__mark { background: #e4f3ea; color: var(--rw-good); }
+.rw-chip.is-active { background: var(--rw-brand); border-color: var(--rw-brand); color: #fff; }
+.rw-chip.is-active .rw-chip__mark { background: rgba(255, 255, 255, 0.2); color: #fff; }
+
+/* Current step */
+.rw-card { display: grid; gap: 0.6rem; }
+.rw-card__head { display: grid; gap: 0.15rem; }
+.rw-card__num { font-size: 0.78rem; color: var(--rw-muted); font-weight: 600; }
+.rw-card__head h3 { margin: 0; font-size: 1.2rem; }
+.rw-card__question { color: var(--rw-muted); font-size: 0.9rem; line-height: 1.55; max-width: 75ch; }
+.rw-card__input { width: 100%; min-height: 260px; font-family: inherit; font-size: 0.95rem; }
+.rw-card__meta { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-size: 0.78rem; color: var(--rw-muted); }
+
+/* Final step */
+.rw-verdicts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6rem; }
+.rw-verdict {
+  display: grid; gap: 0.2rem; padding: 0.9rem 1rem; text-align: left; cursor: pointer;
+  border: 2px solid var(--rw-rule); border-radius: 12px; background: #fff; color: var(--rw-ink);
+}
+.rw-verdict span { font-size: 1rem; font-weight: 700; }
+.rw-verdict small { font-size: 0.78rem; color: var(--rw-muted); }
+.rw-verdict:hover:not(:disabled) { border-color: #cdb6bd; }
+.rw-verdict:disabled { cursor: default; }
+.rw-verdict--accept.is-selected { border-color: var(--rw-good); background: #f3faf6; }
+.rw-verdict--major_revision.is-selected { border-color: #d98a1c; background: #fffaf2; }
+.rw-verdict--reject.is-selected { border-color: var(--rw-bad); background: #fff6f5; }
+.rw-verdict.is-selected span::before { content: '● '; }
+.rw-verdict--accept.is-selected span::before { color: var(--rw-good); }
+.rw-verdict--major_revision.is-selected span::before { color: #d98a1c; }
+.rw-verdict--reject.is-selected span::before { color: var(--rw-bad); }
+
+.rw-summary__title { margin: 0.6rem 0 0; font-size: 0.95rem; }
+.rw-summary { margin: 0; padding: 0; list-style: none; border: 1px solid var(--rw-rule); border-radius: 10px; overflow: hidden; }
+.rw-summary li + li { border-top: 1px solid var(--rw-rule); }
+.rw-summary button {
+  width: 100%; display: flex; align-items: center; gap: 0.6rem; padding: 0.55rem 0.8rem;
+  border: 0; background: #fff; cursor: pointer; text-align: left; color: var(--rw-ink); font-size: 0.86rem;
+}
+.rw-summary button:hover { background: #faf7f8; }
+.rw-summary__mark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #fff1e0; color: var(--rw-mid); font-size: 0.72rem; font-weight: 700; }
+.rw-summary li.is-done .rw-summary__mark { background: #e4f3ea; color: var(--rw-good); }
+.rw-summary__name { flex: 1; font-weight: 600; }
+.rw-summary__state { color: var(--rw-muted); font-size: 0.78rem; }
+.rw-summary li:not(.is-done) .rw-summary__state { color: var(--rw-mid); }
+
+/* Back / next */
+.rw-nav { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding-top: 0.25rem; }
+.rw-nav .button { min-width: 120px; }
+.rw-nav__pos { color: var(--rw-muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+
+/* Separate action bar */
+.rw-actions {
+  position: sticky; bottom: 0; z-index: 6;
+  display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+  margin: 1.1rem -1.2rem -1.2rem; padding: 0.8rem 1.2rem;
+  background: #fff; border-top: 1px solid #ece2e5; border-radius: 0 0 16px 16px;
+  box-shadow: 0 -8px 20px rgba(40, 20, 28, 0.06);
+}
+.rw-actions__decline {
+  padding: 0.55rem 0.2rem; border: 0; background: none; cursor: pointer;
+  color: #b42318; font-size: 0.86rem; font-weight: 600;
+}
+.rw-actions__decline:hover:not(:disabled) { text-decoration: underline; }
+.rw-actions__state { margin-left: auto; font-size: 0.8rem; color: #7d6a6f; }
+.rw-actions__state.is-dirty { color: #a15c07; }
+.rw-actions .button { white-space: nowrap; }
+
+.rw-chip:focus-visible, .rw-verdict:focus-visible, .rw-summary button:focus-visible, .rw-actions__decline:focus-visible {
+  outline: 2px solid var(--rw-brand, #7a1237); outline-offset: 2px;
+}
+
+@media (max-width: 1279px) {
+  /* Keep the floating assistant button above the action bar. */
+  .review-workspace .ra-launcher { bottom: 5.5rem; }
+}
+
+@media (max-width: 640px) {
+  .review-workspace .ra-launcher { bottom: 7.5rem; }
+  .rw-verdicts { grid-template-columns: 1fr; }
+  .rw-nav .button { min-width: 0; flex: 1; }
+  .rw-actions__state { width: 100%; order: -1; margin-left: 0; }
+  .rw-actions .button { flex: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rw-steps__bar i { transition: none; }
+}

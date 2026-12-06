@@ -8,6 +8,8 @@ import { toApiFilesUrl } from '../shared/url'
 import { formatArticleStatus, formatArticleType, formatReviewRecommendation } from '../shared/labels'
 import ReviewAssistantPanel from '../features/reviewers/ReviewAssistantPanel'
 import type { CriterionKey } from '../features/reviewers/reviewAssistant'
+import ReviewFormWizard from '../features/reviewers/ReviewFormWizard'
+import { REVIEW_STEPS } from '../features/reviewers/reviewSteps'
 
 type ReviewCriterionKey = CriterionKey
 
@@ -129,6 +131,7 @@ export default function ReviewDetailsPage() {
   }), [data])
 
   const [draft, setDraft] = useState(form)
+  const [step, setStep] = useState(0)
 
   useEffect(() => {
     setDraft(form)
@@ -136,6 +139,11 @@ export default function ReviewDetailsPage() {
 
   const onChange = (key: keyof typeof form, value: string) => {
     setDraft((d) => ({ ...d, [key]: value }))
+  }
+
+  const showStep = (key: string) => {
+    const index = (REVIEW_STEPS as readonly string[]).indexOf(key)
+    if (index >= 0) setStep(index)
   }
 
   const flashField = (key: string) => {
@@ -160,7 +168,8 @@ ${addition}`
   const insertIntoField = (key: CriterionKey | 'comments', text: string) => {
     if (!text.trim()) return
     setDraft((current) => ({ ...current, [key]: mergeText(current[key], text) }))
-    window.setTimeout(() => flashField(key), 0)
+    showStep(key)
+    window.setTimeout(() => flashField(key), 60)
   }
 
   const insertAllCriteria = (values: Partial<Record<CriterionKey, string>>) => {
@@ -172,7 +181,10 @@ ${addition}`
       return next
     })
     const first = Object.keys(values)[0]
-    if (first) window.setTimeout(() => flashField(first), 0)
+    if (first) {
+      showStep(first)
+      window.setTimeout(() => flashField(first), 60)
+    }
   }
 
   const validRecommendations = ['accept', 'major_revision', 'reject'] as const
@@ -211,6 +223,8 @@ ${addition}`
     })
     return payload
   }
+
+  const isDirty = !!data && Object.keys(makePayload()).length > 0
 
   const handleSave = async () => {
     if (!id) return
@@ -376,72 +390,57 @@ ${addition}`
               {data.previous_review.recommendation && <p style={{ marginTop: '0.75rem' }}><strong>Рекомендация:</strong> {formatReviewRecommendation(data.previous_review.recommendation, lang)}</p>}
             </section>
           )}
-          <form className="auth-form">
-            <div className="grid grid-2">
-              {isReadOnly && (
-                <div className="review-result" style={{ gridColumn: '1 / -1' }}>
-                  <span className="form-label">Итоговая рекомендация</span>
-                  <strong>{formatReviewRecommendation(draft.recommendation, lang)}</strong>
-                </div>
-              )}
-
-              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
-                <label className="form-label" htmlFor="review-field-comments">{lang === 'en' ? 'Comments' : 'Комментарии'}</label>
-                <textarea
-                  id="review-field-comments"
-                  className="text-input review-field"
-                  rows={4}
-                  placeholder={lang === 'en' ? 'Enter review comments' : 'Введите комментарии к рецензии'}
-                  value={draft.comments}
-                  onChange={(e) => onChange('comments', e.target.value)}
-                  disabled={isReadOnly}
-                />
+          <form className="auth-form" onSubmit={(event) => event.preventDefault()}>
+            {isReadOnly && (
+              <div className="review-result">
+                <span className="form-label">Рецензия отправлена. Итоговая рекомендация</span>
+                <strong>{formatReviewRecommendation(draft.recommendation, lang)}</strong>
               </div>
+            )}
+            <ReviewFormWizard
+              draft={draft}
+              onChange={(key, value) => onChange(key, value)}
+              step={step}
+              onStep={setStep}
+              readOnly={isReadOnly}
+              criterionQuestions={reviewCriterionLabels[lang === 'en' ? 'en' : 'ru']}
+              commentsLabel={lang === 'en' ? 'General comments for the editor and the author' : 'Общие комментарии для редактора и автора'}
+            />
 
-              {(Object.keys(reviewCriterionLabels.ru) as ReviewCriterionKey[]).map((key) => (
-                <div className="form-field" key={key} style={{ gridColumn: '1 / -1' }}>
-                  <label className="form-label" htmlFor={`review-field-${key}`}>{reviewCriterionLabels[lang === 'en' ? 'en' : 'ru'][key]}</label>
-                  <textarea
-                    id={`review-field-${key}`}
-                    className="text-input review-field"
-                    rows={4}
-                    placeholder="Введите оценку и замечания по этому критерию"
-                    value={(draft as any)[key]}
-                    onChange={(e) => onChange(key as any, e.target.value)}
-                    disabled={isReadOnly}
-                  />
-                </div>
-              ))}
-            </div>
-
-            <div className="review-actions">
-              {!isReadOnly && (
-              <button
-                className="button review-actions__button review-actions__button--decline"
-                type="button"
-                onClick={() => {
-                  setDeclineError(null)
-                  setDeclineOpen(true)
-                }}
-                disabled={saving || declining}
-              >
-                Отказаться от рецензирования
-              </button>
-              )}
-              {!isReadOnly && (
-              <button className="button review-actions__button review-actions__button--save" type="button" onClick={handleSave} disabled={saving}>
-                Сохранить черновик
-              </button>
-              )}
-              {!isReadOnly && (
-              <button className="button review-actions__button review-actions__button--submit" type="button" onClick={() => {
-                setError(null)
-                setConfirmOpen(true)
-              }} disabled={saving}>
-                Отправить рецензию
-              </button>
-              )}
-            </div>
+            {!isReadOnly && (
+              <div className="rw-actions">
+                <button
+                  className="rw-actions__decline"
+                  type="button"
+                  onClick={() => {
+                    setDeclineError(null)
+                    setDeclineOpen(true)
+                  }}
+                  disabled={saving || declining}
+                  title="Отказаться от рецензирования с указанием причины"
+                >
+                  Отказаться
+                </button>
+                <span className={`rw-actions__state${isDirty ? ' is-dirty' : ''}`}>
+                  {saving ? 'Сохраняем…' : isDirty ? 'Не сохранено' : 'Сохранено'}
+                </span>
+                <button className="button button--ghost" type="button" onClick={handleSave} disabled={saving || !isDirty}>
+                  Сохранить черновик
+                </button>
+                <button
+                  className="button button--primary"
+                  type="button"
+                  onClick={() => {
+                    setError(null)
+                    if (!hasValidRecommendation) setStep(REVIEW_STEPS.length - 1)
+                    setConfirmOpen(true)
+                  }}
+                  disabled={saving}
+                >
+                  Отправить рецензию
+                </button>
+              </div>
+            )}
           </form>
           {confirmOpen && (
             <div className="modal-backdrop" onClick={() => !saving && setConfirmOpen(false)}>
